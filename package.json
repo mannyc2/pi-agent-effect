@@ -1,0 +1,50 @@
+{
+	"name": "@earendil-works/pi-agent-effect",
+	"version": "0.1.0",
+	"description": "Effect platform adapter for @earendil-works/pi-agent-core: run the pi agent harness on any @effect/platform layer",
+	"type": "module",
+	"main": "./dist/index.js",
+	"types": "./dist/index.d.ts",
+	"exports": {
+		".": {
+			"types": "./dist/index.d.ts",
+			"import": "./dist/index.js"
+		},
+		"./package.json": "./package.json"
+	},
+	"files": [
+		"dist",
+		"README.md"
+	],
+	"scripts": {
+		"build": "tsc -p tsconfig.build.json",
+		"typecheck": "tsc -p tsconfig.json --noEmit",
+		"test": "vitest --run",
+		"test:bun": "bun test test-bun",
+		"example:basic": "tsx examples/01-basic-agent.ts",
+		"example:hooks": "tsx examples/02-hooks.ts",
+		"example:sessions": "tsx examples/03-session-persistence.ts",
+		"example:interrupt": "tsx examples/04-interruption.ts",
+		"example:virtual": "tsx examples/05-virtual-platform.ts"
+	},
+	"peerDependencies": {
+		"@earendil-works/pi-agent-core": "^0.79.0",
+		"@effect/platform": "^0.96.0",
+		"effect": "^3.21.0"
+	},
+	"devDependencies": {
+		"@earendil-works/pi-agent-core": "0.79.1",
+		"@effect/platform": "0.96.1",
+		"@effect/platform-bun": "^0.90.0",
+		"@effect/platform-node": "0.107.0",
+		"@types/node": "24.12.4",
+		"effect": "3.21.3",
+		"tsx": "^4.22.4",
+		"typescript": "5.9.3",
+		"vitest": "3.2.4"
+	},
+	"license": "MIT",
+	"engines": {
+		"node": ">=22.19.0"
+	}
+}
