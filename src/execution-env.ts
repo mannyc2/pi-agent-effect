@@ -15,8 +15,7 @@ import * as CommandExecutor from "@effect/platform/CommandExecutor";
 import * as FileSystem from "@effect/platform/FileSystem";
 import type * as File from "@effect/platform/FileSystem";
 import * as Path from "@effect/platform/Path";
-import * as Cause from "effect/Cause";
-import * as Chunk from "effect/Chunk";
+import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Runtime from "effect/Runtime";
@@ -80,10 +79,7 @@ function basename(p: string): string {
 	return p.replace(/[/\\]+$/, "").split(/[/\\]/).pop() ?? p;
 }
 
-class CallbackError {
-	readonly _tag = "CallbackError";
-	constructor(readonly error: ExecutionError) {}
-}
+class CallbackError extends Data.TaggedError("CallbackError")<{ readonly error: ExecutionError }> {}
 
 class EffectExecutionEnv implements ExecutionEnv {
 	cwd: string;
@@ -154,7 +150,7 @@ class EffectExecutionEnv implements ExecutionEnv {
 		let lines = this.fs.stream(resolved).pipe(Stream.decodeText("utf8"), Stream.splitLines);
 		if (options?.maxLines !== undefined) lines = lines.pipe(Stream.take(options.maxLines));
 		return this.runFile(
-			Stream.runCollect(lines).pipe(Effect.map((chunk) => Chunk.toReadonlyArray(chunk) as string[])),
+			Stream.runCollect(lines).pipe(Effect.map((chunk) => Array.from(chunk))),
 			resolved,
 			options?.abortSignal,
 		);
@@ -214,7 +210,10 @@ class EffectExecutionEnv implements ExecutionEnv {
 			}),
 		);
 		if (fromLstat === undefined) return statInfo;
-		return Effect.promise(() => fromLstat(resolved)).pipe(
+		return Effect.tryPromise({
+			try: () => fromLstat(resolved),
+			catch: (error) => toFileError(error, resolved),
+		}).pipe(
 			Effect.flatMap((info) =>
 				info === undefined
 					? statInfo
@@ -416,9 +415,9 @@ class EffectExecutionEnv implements ExecutionEnv {
 								Effect.try({
 									try: () => onChunk(chunk),
 									catch: (e) =>
-										new CallbackError(
-											new ExecutionError("callback_error", toError(e).message, toError(e)),
-										),
+										new CallbackError({
+											error: new ExecutionError("callback_error", toError(e).message, toError(e)),
+										}),
 								}),
 							),
 						);
@@ -455,7 +454,7 @@ class EffectExecutionEnv implements ExecutionEnv {
 			Effect.catchAllCause((cause) =>
 				Effect.succeed(
 					err<{ stdout: string; stderr: string; exitCode: number }, ExecutionError>(
-						causeToExecutionError(cause as Cause.Cause<unknown>),
+						causeToExecutionError(cause),
 					),
 				),
 			),

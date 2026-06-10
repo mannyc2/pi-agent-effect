@@ -4,6 +4,7 @@
  * Uses pi-ai's faux provider so it runs fully offline:
  *   node --experimental-strip-types examples/01-basic-agent.ts
  */
+import type { JsonlSessionCreateOptions } from "@earendil-works/pi-agent-core";
 import { fauxAssistantMessage, fauxToolCall, registerFauxProvider } from "@earendil-works/pi-ai";
 import { NodeContext } from "@effect/platform-node";
 import { Clock, Effect, Layer, Schema, Stream } from "effect";
@@ -41,7 +42,8 @@ const program = Effect.gen(function* () {
 	});
 
 	const repo = yield* PiSessionRepo;
-	const session = yield* Effect.promise(() => repo.create({ cwd: process.cwd() }));
+	const createOptions: JsonlSessionCreateOptions = { cwd: process.cwd() };
+	const session = yield* Effect.promise(() => repo.create(createOptions));
 
 	const { prompt, events } = yield* makeHarness({
 		session,

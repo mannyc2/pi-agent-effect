@@ -28,13 +28,20 @@ export interface EffectToolDefinition<A, I, TDetails, R>
  * The ambient runtime (and its services `R`) is captured at construction; the tool-call
  * AbortSignal interrupts the fiber.
  */
+/**
+ * pi's argument validator accepts plain JSON Schema objects at runtime, but its static type is
+ * TypeBox's `TSchema`. The mismatch is type-level only; this helper is the single sanctioned
+ * boundary cast between the two schema worlds.
+ */
+const asTSchema = (schema: JSONSchema.JsonSchema7Root): TSchema => schema as unknown as TSchema;
+
 export const makeEffectTool = <A, I, TDetails, R>(
 	definition: EffectToolDefinition<A, I, TDetails, R>,
 ): Effect.Effect<AgentTool<TSchema, TDetails>, never, R> =>
 	Effect.gen(function* () {
 		const runtime = yield* Effect.runtime<R>();
 		const { execute, parameters, ...rest } = definition;
-		const jsonSchema = JSONSchema.make(parameters) as unknown as TSchema;
+		const jsonSchema = asTSchema(JSONSchema.make(parameters));
 		const decode = Schema.decodeUnknown(parameters);
 		return {
 			...rest,
