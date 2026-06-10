@@ -1,5 +1,5 @@
 {
-	"name": "@earendil-works/pi-agent-effect",
+	"name": "@mannyc1/pi-agent-effect",
 	"version": "0.1.0",
 	"description": "Effect platform adapter for @earendil-works/pi-agent-core: run the pi agent harness on any @effect/platform layer",
 	"type": "module",
