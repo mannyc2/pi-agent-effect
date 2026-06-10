@@ -2,12 +2,17 @@ import { ExecutionError, FileError, type FileErrorCode, toError } from "@earendi
 import * as PlatformError from "@effect/platform/Error";
 import * as Cause from "effect/Cause";
 
+function hasStringCode(value: object): value is { code: string } {
+	// `in` narrows `object` to `object & Record<"code", unknown>` (TS 4.9+), so no cast is needed.
+	return "code" in value && typeof value.code === "string";
+}
+
 /** Extract a Node-style errno code (`ENOENT`, `ENOTDIR`, ...) from an error cause chain, when present. */
 function errnoCode(cause: unknown): string | undefined {
 	let current = cause;
 	for (let depth = 0; depth < 8 && current !== undefined && current !== null; depth++) {
-		if (typeof current === "object" && "code" in current && typeof (current as { code: unknown }).code === "string") {
-			return (current as { code: string }).code;
+		if (typeof current === "object" && hasStringCode(current)) {
+			return current.code;
 		}
 		current = current instanceof Error ? current.cause : undefined;
 	}

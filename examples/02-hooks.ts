@@ -8,6 +8,7 @@
  *
  * Runs offline via pi-ai's faux provider:  npx tsx examples/02-hooks.ts
  */
+import type { JsonlSessionCreateOptions } from "@earendil-works/pi-agent-core";
 import { fauxAssistantMessage, fauxToolCall, registerFauxProvider } from "@earendil-works/pi-ai";
 import { NodeContext } from "@effect/platform-node";
 import { Effect, Layer, Schema, Stream } from "effect";
@@ -50,7 +51,8 @@ const program = Effect.gen(function* () {
 	});
 
 	const repo = yield* PiSessionRepo;
-	const session = yield* Effect.promise(() => repo.create({ cwd: process.cwd() }));
+	const createOptions: JsonlSessionCreateOptions = { cwd: process.cwd() };
+	const session = yield* Effect.promise(() => repo.create(createOptions));
 
 	const { harness, prompt, events } = yield* makeHarness({
 		session,

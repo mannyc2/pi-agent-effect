@@ -3,6 +3,8 @@ import {
 	InMemorySessionRepo,
 	JsonlSessionRepo,
 	type JsonlSessionRepoApi,
+	type SessionCreateOptions,
+	type SessionMetadata,
 	type SessionRepo,
 } from "@earendil-works/pi-agent-core";
 import type * as CommandExecutor from "@effect/platform/CommandExecutor"
@@ -34,7 +36,7 @@ export class PiExecutionEnv extends Context.Tag("pi-agent-effect/ExecutionEnv")<
 /** A pi session repository as an Effect service. */
 export class PiSessionRepo extends Context.Tag("pi-agent-effect/SessionRepo")<
 	PiSessionRepo,
-	SessionRepo<any, any, any>
+	SessionRepo<SessionMetadata, SessionCreateOptions, unknown>
 >() {
 	/** JSONL sessions stored under `sessionsRoot`, using the `PiExecutionEnv` filesystem. */
 	static layerJsonl = (sessionsRoot: string): Layer.Layer<PiSessionRepo, never, PiExecutionEnv> =>
