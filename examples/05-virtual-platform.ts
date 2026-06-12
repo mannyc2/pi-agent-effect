@@ -1,11 +1,11 @@
 /**
  * Full platform independence: the entire pi harness — tools, shell exec, and
- * durable JSONL session transcripts — running on hand-rolled @effect/platform
+ * durable JSONL session transcripts — running on hand-rolled Effect platform
  * services with NO Node platform layer:
  *
  *   - FileSystem  -> an in-memory Map (FileSystem.layerNoop + a partial impl)
- *   - Path        -> @effect/platform's pure POSIX Path.layer
- *   - CommandExecutor -> a synthetic executor that "runs" commands in-process
+ *   - Path        -> effect/Path's pure POSIX Path.layer
+ *   - ChildProcessSpawner -> a synthetic spawner that "runs" commands in-process
  *
  * Nothing below the layer-composition edge knows whether it's talking to a
  * disk, a Map, or a network service. This is the same shape you'd use for a
@@ -15,12 +15,8 @@
  */
 import type { JsonlSessionRepoApi } from "@earendil-works/pi-agent-core";
 import { fauxAssistantMessage, fauxToolCall, registerFauxProvider } from "@earendil-works/pi-ai";
-import type * as Command from "@effect/platform/Command";
-import * as CommandExecutor from "@effect/platform/CommandExecutor";
-import * as PlatformError from "@effect/platform/Error";
-import * as FileSystem from "@effect/platform/FileSystem";
-import * as Path from "@effect/platform/Path";
-import { Effect, Layer, Option, Schema, Sink, Stream } from "effect";
+import { Effect, FileSystem, Layer, Option, Path, PlatformError, Schema, Sink, Stream } from "effect";
+import * as ChildProcessSpawner from "effect/unstable/process/ChildProcessSpawner";
 import { makeEffectTool, makeHarness, PiExecutionEnv, PiSessionRepo } from "../src/index.ts";
 
 // ---------------------------------------------------------------------------
@@ -31,7 +27,7 @@ const files = new Map<string, Uint8Array>();
 const dirs = new Set<string>(["/"]);
 
 const notFound = (method: string, path: string) =>
-	new PlatformError.SystemError({ reason: "NotFound", module: "FileSystem", method, pathOrDescriptor: path });
+	PlatformError.systemError({ _tag: "NotFound", module: "FileSystem", method, pathOrDescriptor: path });
 
 const normalize = (path: string) => (path !== "/" && path.endsWith("/") ? path.slice(0, -1) : path);
 
@@ -140,7 +136,7 @@ const VirtualFs = FileSystem.layerNoop({
 });
 
 // ---------------------------------------------------------------------------
-// 2. A synthetic CommandExecutor: "shell" commands run against the virtual world
+// 2. A synthetic ChildProcessSpawner: "shell" commands run against the virtual world
 // ---------------------------------------------------------------------------
 
 const interpret = (commandLine: string): { stdout: string; exitCode: number } => {
@@ -154,22 +150,27 @@ const interpret = (commandLine: string): { stdout: string; exitCode: number } =>
 	return { stdout: `virtual shell: unknown command: ${commandLine}\n`, exitCode: 127 };
 };
 
-const VirtualExec = Layer.succeed(
-	CommandExecutor.CommandExecutor,
-	CommandExecutor.makeExecutor((command: Command.Command) =>
+const VirtualSpawner = Layer.succeed(
+	ChildProcessSpawner.ChildProcessSpawner,
+	ChildProcessSpawner.make((command) =>
 		Effect.sync(() => {
 			// The adapter always spawns `<shell> -c <commandLine>`.
 			const commandLine = command._tag === "StandardCommand" ? (command.args.at(-1) ?? "") : "";
 			const result = interpret(commandLine);
-			return {
-				pid: CommandExecutor.ProcessId(1),
-				exitCode: Effect.succeed(CommandExecutor.ExitCode(result.exitCode)),
+			const stdout = Stream.make(new TextEncoder().encode(result.stdout));
+			return ChildProcessSpawner.makeHandle({
+				pid: ChildProcessSpawner.ProcessId(1),
+				exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(result.exitCode)),
 				isRunning: Effect.succeed(false),
 				kill: () => Effect.void,
-				stdout: Stream.make(new TextEncoder().encode(result.stdout)),
-				stderr: Stream.empty,
 				stdin: Sink.drain,
-			} as unknown as CommandExecutor.Process;
+				stdout,
+				stderr: Stream.empty,
+				all: stdout,
+				getInputFd: () => Sink.drain,
+				getOutputFd: () => Stream.empty,
+				unref: Effect.succeed(Effect.void),
+			});
 		}),
 	),
 );
@@ -190,7 +191,7 @@ files.set("/bin/bash", new TextEncoder().encode("#!virtual"));
 mkdirAll("/bin");
 mkdirAll("/app");
 
-const VirtualPlatform = Layer.mergeAll(VirtualFs, Path.layer, VirtualExec);
+const VirtualPlatform = Layer.mergeAll(VirtualFs, Path.layer, VirtualSpawner);
 
 const AppLayer = PiSessionRepo.layerJsonl("/app/sessions").pipe(
 	Layer.provideMerge(PiExecutionEnv.layer({ cwd: "/app" })),

@@ -3,22 +3,22 @@
  *
  * Parameterized over the test framework (vitest and bun:test share the API surface used
  * here) and the platform layer, so the same observable-behavior contract is asserted
- * against NodeContext.layer (vitest) and BunContext.layer (bun test).
+ * against NodeServices.layer (vitest) and BunServices.layer (bun test).
  */
 import { mkdtempSync } from "node:fs";
 import { access, lstat, realpath, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type ExecutionEnv, FileError, getOrThrow } from "@earendil-works/pi-agent-core";
-import type * as CommandExecutor from "@effect/platform/CommandExecutor";
-import type * as FileSystem from "@effect/platform/FileSystem";
-import type * as Path from "@effect/platform/Path";
 import * as Effect from "effect/Effect";
+import type * as FileSystem from "effect/FileSystem";
 import type * as Layer from "effect/Layer";
+import type * as Path from "effect/Path";
+import type * as ChildProcessSpawner from "effect/unstable/process/ChildProcessSpawner";
 import { type LstatCapability, makeExecutionEnv, type MakeExecutionEnvOptions } from "../src/execution-env.ts";
 
 type PlatformLayer = Layer.Layer<
-	FileSystem.FileSystem | Path.Path | CommandExecutor.CommandExecutor,
+	FileSystem.FileSystem | Path.Path | ChildProcessSpawner.ChildProcessSpawner,
 	unknown,
 	never
 >;

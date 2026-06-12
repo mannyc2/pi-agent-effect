@@ -10,7 +10,7 @@
  */
 import type { JsonlSessionCreateOptions } from "@earendil-works/pi-agent-core";
 import { fauxAssistantMessage, fauxToolCall, registerFauxProvider } from "@earendil-works/pi-ai";
-import { NodeContext } from "@effect/platform-node";
+import { NodeServices } from "@effect/platform-node";
 import { Effect, Layer, Schema, Stream } from "effect";
 import { makeEffectTool, makeHarness, PiExecutionEnv, PiSessionRepo } from "../src/index.ts";
 
@@ -26,7 +26,7 @@ faux.setResponses([
 
 const AppLayer = PiSessionRepo.layerMemory.pipe(
 	Layer.merge(PiExecutionEnv.layer({ cwd: process.cwd() })),
-	Layer.provideMerge(NodeContext.layer),
+	Layer.provideMerge(NodeServices.layer),
 );
 
 const program = Effect.gen(function* () {

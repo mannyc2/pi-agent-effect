@@ -9,8 +9,8 @@
  */
 import type { JsonlSessionCreateOptions } from "@earendil-works/pi-agent-core";
 import { fauxAssistantMessage, registerFauxProvider } from "@earendil-works/pi-ai";
-import { NodeContext } from "@effect/platform-node";
-import { Effect, Layer, Option } from "effect";
+import { NodeServices } from "@effect/platform-node";
+import { Effect, Fiber, Layer, Option } from "effect";
 import { makeHarness, PiExecutionEnv, PiSessionRepo } from "../src/index.ts";
 
 const faux = registerFauxProvider({
@@ -28,7 +28,7 @@ faux.setResponses([
 
 const AppLayer = PiSessionRepo.layerMemory.pipe(
 	Layer.merge(PiExecutionEnv.layer({ cwd: process.cwd() })),
-	Layer.provideMerge(NodeContext.layer),
+	Layer.provideMerge(NodeServices.layer),
 );
 
 const program = Effect.gen(function* () {
@@ -54,10 +54,10 @@ const program = Effect.gen(function* () {
 	// 3. Queue work for "when the agent would otherwise stop": followUp is a
 	//    mid-turn operation, so queue it while a prompt is in flight — it then
 	//    runs as a continuation turn instead of the agent stopping.
-	const fiber = yield* prompt("Give me the short version again.").pipe(Effect.fork);
+	const fiber = yield* prompt("Give me the short version again.").pipe(Effect.forkChild);
 	yield* Effect.sleep("50 millis");
 	yield* Effect.promise(() => harness.followUp("One more thing, please."));
-	yield* fiber.await;
+	yield* Fiber.join(fiber);
 	yield* Effect.promise(() => harness.waitForIdle());
 	const entries = yield* Effect.promise(() => session.getEntries());
 	const lastMessage = entries.filter((entry) => entry.type === "message").at(-1);

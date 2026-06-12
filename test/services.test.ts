@@ -2,7 +2,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { JsonlSessionRepoApi } from "@earendil-works/pi-agent-core";
-import { NodeContext } from "@effect/platform-node";
+import { NodeServices } from "@effect/platform-node";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
@@ -15,7 +15,7 @@ describe("services & layers", () => {
 		const root = mkdtempSync(join(tmpdir(), "effect-sessions-"));
 		const layer = PiSessionRepo.layerJsonl(join(root, "sessions")).pipe(
 			Layer.provideMerge(PiExecutionEnv.layer({ cwd: root })),
-			Layer.provide(NodeContext.layer),
+			Layer.provide(NodeServices.layer),
 		);
 
 		const program = Effect.gen(function* () {

@@ -1,9 +1,10 @@
 /**
  * Pins the divergence limits between the two validation boundaries of `makeEffectTool`:
  *
- *   gate    = pi's `validateToolArguments` running the JSON Schema derived by `JSONSchema.make`
- *             (the model-facing boundary; failures become retryable error tool results)
- *   decode  = `Schema.decodeUnknown` on the original effect/Schema
+ *   gate    = pi's `validateToolArguments` running the JSON Schema derived by
+ *             `Schema.toJsonSchemaDocument` (the model-facing boundary; failures become
+ *             retryable error tool results)
+ *   decode  = `Schema.decodeUnknownEffect` on the original effect/Schema
  *             (the app-facing boundary; runs inside the tool's execute wrapper)
  *
  * Invariants under test:
@@ -14,14 +15,20 @@
  *     transforms) — neither is a superset of the other.
  */
 import { validateToolArguments } from "@earendil-works/pi-ai";
-import { Effect, JSONSchema, Schema } from "effect";
+import { Effect, Exit, Schema } from "effect";
 import { describe, expect, it } from "vitest";
 import { makeEffectTool } from "../src/tools.ts";
 
 type GateResult = { passed: true; value: unknown } | { passed: false };
 
-const gate = (schema: Schema.Schema.Any, args: unknown): GateResult => {
-	const tool = { name: "t", description: "", parameters: JSONSchema.make(schema as never) as never };
+/** Same flattening as `makeEffectTool`: single root schema with inline `$defs`. */
+const toJsonSchema = (schema: Schema.Top): unknown => {
+	const doc = Schema.toJsonSchemaDocument(schema);
+	return Object.keys(doc.definitions).length === 0 ? doc.schema : { ...doc.schema, $defs: doc.definitions };
+};
+
+const gate = (schema: Schema.Top, args: unknown): GateResult => {
+	const tool = { name: "t", description: "", parameters: toJsonSchema(schema) as never };
 	try {
 		return { passed: true, value: validateToolArguments(tool as never, { type: "toolCall", id: "1", name: "t", arguments: args as never }) };
 	} catch {
@@ -29,42 +36,43 @@ const gate = (schema: Schema.Schema.Any, args: unknown): GateResult => {
 	}
 };
 
-const decodes = (schema: Schema.Schema.Any, value: unknown): boolean =>
-	Schema.decodeUnknownEither(schema as never)(value)._tag === "Right";
+const decodes = (schema: Schema.Top, value: unknown): boolean =>
+	Exit.isSuccess(Schema.decodeUnknownExit(schema as Schema.Codec<unknown, unknown>)(value));
 
 describe("schema divergence limits: gate (pi JSON Schema) vs decode (effect/Schema)", () => {
-	it("built-in refinements are ENFORCED by the gate — no divergence", () => {
-		const minLength = Schema.Struct({ name: Schema.String.pipe(Schema.minLength(3)) });
+	it("built-in checks are ENFORCED by the gate — no divergence", () => {
+		const minLength = Schema.Struct({ name: Schema.String.check(Schema.isMinLength(3)) });
 		expect(gate(minLength, { name: "abcd" }).passed).toBe(true);
 		expect(gate(minLength, { name: "a" }).passed).toBe(false);
 
-		const pattern = Schema.Struct({ id: Schema.String.pipe(Schema.pattern(/^[a-z]+$/)) });
+		const pattern = Schema.Struct({ id: Schema.String.check(Schema.isPattern(/^[a-z]+$/)) });
 		expect(gate(pattern, { id: "ABC" }).passed).toBe(false);
 
-		const range = Schema.Struct({ n: Schema.Number.pipe(Schema.int(), Schema.between(1, 10)) });
+		const range = Schema.Struct({ n: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 10 })) });
 		expect(gate(range, { n: 99 }).passed).toBe(false);
 
-		const literal = Schema.Struct({ mode: Schema.Literal("a", "b") });
+		const literal = Schema.Struct({ mode: Schema.Literals(["a", "b"]) });
 		expect(gate(literal, { mode: "c" }).passed).toBe(false);
 
-		// refinements nested inside arrays survive too
-		const nested = Schema.Struct({ tags: Schema.Array(Schema.String.pipe(Schema.minLength(1))) });
+		// checks nested inside arrays survive too
+		const nested = Schema.Struct({ tags: Schema.Array(Schema.String.check(Schema.isMinLength(1))) });
 		expect(gate(nested, { tags: [""] }).passed).toBe(false);
 	});
 
-	it("THE divergence window: custom filter predicates without a jsonSchema annotation", () => {
+	it("THE divergence window: custom filter predicates without a structured check", () => {
 		const email = Schema.Struct({
-			email: Schema.String.pipe(Schema.filter((s) => s.includes("@") || "must contain @")),
+			email: Schema.String.check(Schema.makeFilter((s) => s.includes("@") || "must contain @")),
 		});
 		const result = gate(email, { email: "nope" });
 		expect(result.passed).toBe(true); // gate cannot see the predicate...
 		expect(decodes(email, { email: "nope" })).toBe(false); // ...decode catches it (retryable)
 	});
 
-	it("the divergence window CLOSES with a jsonSchema annotation on the filter", () => {
+	it("the divergence window CLOSES with a structured check alongside the predicate", () => {
 		const email = Schema.Struct({
-			email: Schema.String.pipe(
-				Schema.filter((s) => s.includes("@") || "must contain @", { jsonSchema: { pattern: "@" } }),
+			email: Schema.String.check(
+				Schema.makeFilter((s) => s.includes("@") || "must contain @"),
+				Schema.isPattern(/@/),
 			),
 		});
 		expect(gate(email, { email: "nope" }).passed).toBe(false); // now enforced at the gate
@@ -72,8 +80,13 @@ describe("schema divergence limits: gate (pi JSON Schema) vs decode (effect/Sche
 	});
 
 	it("transforms diverge BY DESIGN: gate validates the encoded side, decode transforms", () => {
-		const counted = Schema.Struct({ count: Schema.NumberFromString });
-		// $defs/$ref output from JSONSchema.make is handled by pi's validator
+		// v4 note: NumberFromString decodes "abc" to NaN and ACCEPTS it; FiniteFromString is
+		// the strict codec matching v3 NumberFromString semantics. Pinned here so the
+		// footgun stays visible.
+		const lax = Schema.Struct({ count: Schema.NumberFromString });
+		expect(decodes(lax, { count: "abc" })).toBe(true); // NaN — silently type-correct!
+
+		const counted = Schema.Struct({ count: Schema.FiniteFromString });
 		const good = gate(counted, { count: "42" });
 		expect(good.passed).toBe(true);
 		expect(Schema.decodeUnknownSync(counted)(good.passed ? good.value : null)).toEqual({ count: 42 });
@@ -84,22 +97,26 @@ describe("schema divergence limits: gate (pi JSON Schema) vs decode (effect/Sche
 	});
 
 	it("defaults are applied by decode, invisible to the gate", () => {
-		const limited = Schema.Struct({ limit: Schema.optionalWith(Schema.Number, { default: () => 10 }) });
+		const limited = Schema.Struct({ limit: Schema.Number.pipe(Schema.withDecodingDefaultKey(Effect.succeed(10))) });
 		const result = gate(limited, {});
 		expect(result.passed).toBe(true);
 		expect(Schema.decodeUnknownSync(limited)(result.passed ? result.value : null)).toEqual({ limit: 10 });
 	});
 
-	it("HARD LIMIT: schemas with no JSON representation fail fast at tool construction", async () => {
+	it("HARD LIMIT: schemas with no JSON representation degenerate silently (v4 behavior change)", async () => {
+		// In Effect 3, JSONSchema.make threw "Missing annotation" at tool construction.
+		// In Effect 4, toJsonSchemaDocument emits a degenerate `{type: "null"}` for
+		// non-serializable types like a bare Date instance, so construction SUCCEEDS and
+		// every call is rejected at the gate instead (still retryable, but later).
 		const definition = {
 			name: "bad",
 			label: "Bad",
 			description: "uses a non-serializable schema",
-			parameters: Schema.Struct({ when: Schema.DateFromSelf }),
+			parameters: Schema.Struct({ when: Schema.instanceOf(Date) }),
 			execute: () => Effect.succeed({ content: [], isError: false as const, details: undefined }),
 		};
-		// JSONSchema.make throws "Missing annotation" — surfaced at construction, not at call time
-		await expect(Effect.runPromise(makeEffectTool(definition))).rejects.toThrow(/Missing annotation/);
+		await expect(Effect.runPromise(makeEffectTool(definition))).resolves.toBeDefined();
+		expect(gate(Schema.Struct({ when: Schema.instanceOf(Date) }), { when: "2026-01-01" }).passed).toBe(false);
 	});
 
 	it("COERCION HAZARD: pi's gate coerces type-mismatched values before checking", () => {
@@ -109,20 +126,20 @@ describe("schema divergence limits: gate (pi JSON Schema) vs decode (effect/Sche
 		const coerced = gate(named, { name: 1 });
 		expect(coerced).toEqual({ passed: true, value: { name: "1" } });
 
-		const union = Schema.Struct({ v: Schema.Union(Schema.String, Schema.Number) });
+		const union = Schema.Struct({ v: Schema.Union([Schema.String, Schema.Number]) });
 		const boolIn = gate(union, { v: true });
 		expect(boolIn).toEqual({ passed: true, value: { v: "true" } });
 	});
 
 	it("realistic: batch-edit tool — array of discriminated-union operations", () => {
-		const EditOp = Schema.Union(
+		const EditOp = Schema.Union([
 			Schema.Struct({ kind: Schema.Literal("insert"), line: Schema.Int, text: Schema.String }),
 			Schema.Struct({ kind: Schema.Literal("delete"), startLine: Schema.Int, endLine: Schema.Int }),
 			Schema.Struct({ kind: Schema.Literal("replace"), startLine: Schema.Int, endLine: Schema.Int, text: Schema.String }),
-		);
+		]);
 		const BatchEdit = Schema.Struct({
-			path: Schema.String.pipe(Schema.minLength(1)),
-			edits: Schema.Array(EditOp).pipe(Schema.minItems(1)),
+			path: Schema.String.check(Schema.isMinLength(1)),
+			edits: Schema.Array(EditOp).check(Schema.isMinLength(1)),
 		});
 		const valid = {
 			path: "a.ts",
@@ -133,8 +150,11 @@ describe("schema divergence limits: gate (pi JSON Schema) vs decode (effect/Sche
 		expect(gate(BatchEdit, { path: "a.ts", edits: [{ kind: "remove", startLine: 2, endLine: 3 }] }).passed).toBe(false);
 		expect(gate(BatchEdit, { path: "a.ts", edits: [{ kind: "insert", line: 1 }] }).passed).toBe(false);
 		expect(gate(BatchEdit, { path: "a.ts", edits: [] }).passed).toBe(false);
-		// inside union members, type mismatches are REJECTED, not coerced:
-		expect(gate(BatchEdit, { path: "a.ts", edits: [{ kind: "insert", line: "1", text: "x" }] }).passed).toBe(false);
+		// v4 behavior change: v3's JSONSchema.make emitted $refs that blocked pi's
+		// Value.Convert inside union members; v4 inlines these schemas, so the
+		// COERCION HAZARD now reaches union members too: line: "1" is coerced to 1.
+		const coerced = gate(BatchEdit, { path: "a.ts", edits: [{ kind: "insert", line: "1", text: "x" }] });
+		expect(coerced).toEqual({ passed: true, value: { path: "a.ts", edits: [{ kind: "insert", line: 1, text: "x" }] } });
 	});
 
 	it("realistic: gate is STRICTER than decode for hallucinated extra keys (additionalProperties: false)", () => {
@@ -144,18 +164,21 @@ describe("schema divergence limits: gate (pi JSON Schema) vs decode (effect/Sche
 		expect(decodes(named, withExtra)).toBe(true); // decode alone would have ignored the extra key
 	});
 
-	it("realistic: deep search DSL — nested refinements enforced, nested transforms diverge", () => {
+	it("realistic: deep search DSL — nested checks enforced, nested transforms diverge", () => {
+		const DateFromString = Schema.DateFromString.check(Schema.isDateValid());
 		const SearchQuery = Schema.Struct({
 			query: Schema.String,
-			filters: Schema.optional(
+			filters: Schema.optionalKey(
 				Schema.Struct({
-					dateRange: Schema.optional(Schema.Struct({ from: Schema.Date, to: Schema.optional(Schema.Date) })),
-					limit: Schema.optionalWith(Schema.Int.pipe(Schema.between(1, 100)), { default: () => 25 }),
+					dateRange: Schema.optionalKey(Schema.Struct({ from: DateFromString, to: Schema.optionalKey(DateFromString) })),
+					limit: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 100 })).pipe(
+						Schema.withDecodingDefaultKey(Effect.succeed(25)),
+					),
 				}),
 			),
 		});
 		expect(gate(SearchQuery, { query: "foo" }).passed).toBe(true);
-		// a refinement three levels deep is still enforced at the gate:
+		// a check three levels deep is still enforced at the gate:
 		expect(gate(SearchQuery, { query: "foo", filters: { limit: 5000 } }).passed).toBe(false);
 		// a transform three levels deep is the usual window: gate passes, decode rejects retryably
 		const badDate = { query: "foo", filters: { dateRange: { from: "yesterday-ish" } } };
@@ -167,7 +190,7 @@ describe("schema divergence limits: gate (pi JSON Schema) vs decode (effect/Sche
 		// This is the one case where divergence does NOT end in a retryable error:
 		// the gate coerces {team: 42} to {team: "42"}, decode accepts the mangled value,
 		// and type-correct-but-wrong data reaches app code. Pinned so a behavior change is visible.
-		const Labeled = Schema.Struct({ labels: Schema.Record({ key: Schema.String, value: Schema.String }) });
+		const Labeled = Schema.Struct({ labels: Schema.Record(Schema.String, Schema.String) });
 		const result = gate(Labeled, { labels: { team: 42 } });
 		expect(result).toEqual({ passed: true, value: { labels: { team: "42" } } });
 		expect(decodes(Labeled, result.passed ? result.value : null)).toBe(true);
@@ -181,7 +204,7 @@ describe("schema divergence limits: gate (pi JSON Schema) vs decode (effect/Sche
 		const TreeNode: Schema.Schema<TreeNode> = Schema.Struct({
 			name: Schema.String,
 			children: Schema.Array(Schema.suspend((): Schema.Schema<TreeNode> => TreeNode)),
-		}).annotations({ identifier: "TreeNode" });
+		}).annotate({ identifier: "TreeNode" });
 		const Plan = Schema.Struct({ root: TreeNode });
 		const deep = { root: { name: "a", children: [{ name: "b", children: [{ name: "c", children: [] }] }] } };
 		expect(gate(Plan, deep).passed).toBe(true);
@@ -208,7 +231,7 @@ describe("schema divergence limits: gate (pi JSON Schema) vs decode (effect/Sche
 				label: "Register",
 				description: "register an email",
 				parameters: Schema.Struct({
-					email: Schema.String.pipe(Schema.filter((s) => s.includes("@") || "must contain @")),
+					email: Schema.String.check(Schema.makeFilter((s) => s.includes("@") || "must contain @")),
 				}),
 				execute: (_id, params) =>
 					Effect.succeed({ content: [{ type: "text" as const, text: params.email }], isError: false, details: undefined }),

@@ -8,7 +8,8 @@ import {
 } from "@earendil-works/pi-agent-core";
 import type { AssistantMessage, ImageContent } from "@earendil-works/pi-ai";
 import * as Effect from "effect/Effect";
-import * as Scope from "effect/Scope";
+import * as Queue from "effect/Queue";
+import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import { PiExecutionEnv } from "./services.ts";
 
@@ -42,12 +43,12 @@ export const makeHarness = (
 		const env = yield* PiExecutionEnv;
 		const harness = new AgentHarness({ ...options, env });
 
-		const events = yield* Stream.asyncPush<AgentHarnessEvent>((emit) =>
+		const events = yield* Stream.callback<AgentHarnessEvent>((queue) =>
 			Effect.acquireRelease(
-				Effect.sync(() => harness.subscribe((event) => void emit.single(event))),
+				Effect.sync(() => harness.subscribe((event) => void Queue.offerUnsafe(queue, event))),
 				(unsubscribe) => Effect.sync(unsubscribe),
 			),
-		).pipe(Stream.broadcastDynamic({ capacity: "unbounded" }));
+		).pipe(Stream.share({ capacity: "unbounded" }));
 
 		yield* Effect.addFinalizer(() =>
 			Effect.promise(async () => {

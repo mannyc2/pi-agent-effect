@@ -10,16 +10,14 @@ import {
 	type Result,
 	toError,
 } from "@earendil-works/pi-agent-core";
-import * as Command from "@effect/platform/Command";
-import * as CommandExecutor from "@effect/platform/CommandExecutor";
-import * as FileSystem from "@effect/platform/FileSystem";
-import type * as File from "@effect/platform/FileSystem";
-import * as Path from "@effect/platform/Path";
 import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
-import * as Runtime from "effect/Runtime";
+import * as Path from "effect/Path";
 import * as Stream from "effect/Stream";
+import * as ChildProcess from "effect/unstable/process/ChildProcess";
+import * as ChildProcessSpawner from "effect/unstable/process/ChildProcessSpawner";
 import { causeToExecutionError, causeToFileError, toFileError } from "./errors.ts";
 
 /** Optional lstat-like capability for platforms that can report symlinks (see README symlink caveat). */
@@ -35,7 +33,7 @@ export interface MakeExecutionEnvOptions {
 	/** Base environment variables for `exec` commands, merged under per-call `env` overrides. */
 	shellEnv?: Record<string, string>;
 	/**
-	 * Optional lstat capability. `@effect/platform`'s FileSystem `stat` follows symlinks, so without
+	 * Optional lstat capability. `effect/FileSystem`'s `stat` follows symlinks, so without
 	 * this override `fileInfo`/`listDir` report a symlink's target kind and never `"symlink"`.
 	 */
 	lstat?: LstatCapability;
@@ -43,26 +41,32 @@ export interface MakeExecutionEnvOptions {
 
 type RunEffect = <A>(effect: Effect.Effect<A>, signal?: AbortSignal) => Promise<A>;
 
+type Spawner = ChildProcessSpawner.ChildProcessSpawner["Service"];
+
 /**
- * Build a pi `ExecutionEnv` backed by `@effect/platform` services.
+ * Build a pi `ExecutionEnv` backed by Effect platform services.
  *
- * The returned object satisfies pi's Promise-based interface; each method runs an Effect through
- * the ambient runtime captured at construction, forwarding per-call AbortSignals as fiber
- * interruption. Methods never throw or reject — all failures are encoded as `Result` errors.
+ * The returned object satisfies pi's Promise-based interface; each method runs an Effect against
+ * the services captured at construction, forwarding per-call AbortSignals as fiber interruption.
+ * Methods never throw or reject — all failures are encoded as `Result` errors.
  */
 export const makeExecutionEnv = (
 	options: MakeExecutionEnvOptions,
-): Effect.Effect<ExecutionEnv, never, FileSystem.FileSystem | Path.Path | CommandExecutor.CommandExecutor> =>
+): Effect.Effect<
+	ExecutionEnv,
+	never,
+	FileSystem.FileSystem | Path.Path | ChildProcessSpawner.ChildProcessSpawner
+> =>
 	Effect.gen(function* () {
 		const fs = yield* FileSystem.FileSystem;
 		const path = yield* Path.Path;
-		const executor = yield* CommandExecutor.CommandExecutor;
-		const runtime = yield* Effect.runtime<never>();
-		const run: RunEffect = (effect, signal) => Runtime.runPromise(runtime)(effect, { signal });
-		return new EffectExecutionEnv(run, fs, path, executor, options);
+		const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+		const context = yield* Effect.context<never>();
+		const run: RunEffect = (effect, signal) => Effect.runPromiseWith(context)(effect, { signal });
+		return new EffectExecutionEnv(run, fs, path, spawner, options);
 	});
 
-function fileKindFromType(type: File.File.Type): FileKind | undefined {
+function fileKindFromType(type: FileSystem.File.Type): FileKind | undefined {
 	switch (type) {
 		case "File":
 			return "file";
@@ -88,7 +92,7 @@ class EffectExecutionEnv implements ExecutionEnv {
 		private readonly runEffect: RunEffect,
 		private readonly fs: FileSystem.FileSystem,
 		private readonly path: Path.Path,
-		private readonly executor: CommandExecutor.CommandExecutor,
+		private readonly spawner: Spawner,
 		private readonly options: MakeExecutionEnvOptions,
 	) {
 		this.cwd = options.cwd;
@@ -107,12 +111,12 @@ class EffectExecutionEnv implements ExecutionEnv {
 		if (abortSignal?.aborted) return err(new FileError("aborted", "aborted", resolved));
 		const safe = effect.pipe(
 			Effect.map((value) => ok<A, FileError>(value)),
-			Effect.catchAllCause((cause) => Effect.succeed(err<A, FileError>(causeToFileError(cause, resolved)))),
+			Effect.catchCause((cause) => Effect.succeed(err<A, FileError>(causeToFileError(cause, resolved)))),
 		);
 		try {
 			return await this.runEffect(safe, abortSignal);
 		} catch (error) {
-			// runPromise rejects on external interruption (AbortSignal) — never on typed failures.
+			// runPromiseWith rejects on external interruption (AbortSignal) — never on typed failures.
 			if (abortSignal?.aborted) return err(new FileError("aborted", "aborted", resolved));
 			return err(toFileError(error, resolved));
 		}
@@ -147,13 +151,9 @@ class EffectExecutionEnv implements ExecutionEnv {
 		if (options?.maxLines !== undefined && options.maxLines <= 0) {
 			return options.abortSignal?.aborted ? err(new FileError("aborted", "aborted", resolved)) : ok([]);
 		}
-		let lines = this.fs.stream(resolved).pipe(Stream.decodeText("utf8"), Stream.splitLines);
+		let lines = this.fs.stream(resolved).pipe(Stream.decodeText({ encoding: "utf8" }), Stream.splitLines);
 		if (options?.maxLines !== undefined) lines = lines.pipe(Stream.take(options.maxLines));
-		return this.runFile(
-			Stream.runCollect(lines).pipe(Effect.map((chunk) => Array.from(chunk))),
-			resolved,
-			options?.abortSignal,
-		);
+		return this.runFile(Stream.runCollect(lines), resolved, options?.abortSignal);
 	}
 
 	async readBinaryFile(p: string, abortSignal?: AbortSignal): Promise<Result<Uint8Array, FileError>> {
@@ -246,12 +246,12 @@ class EffectExecutionEnv implements ExecutionEnv {
 			const infos: FileInfo[] = [];
 			for (const name of names) {
 				const entryPath = self.path.resolve(resolved, name);
-				const entry = yield* Effect.either(self.fileInfoEffect(entryPath));
+				const entry = yield* Effect.result(self.fileInfoEffect(entryPath));
 				// Unsupported entry kinds are skipped, matching pi; real failures propagate.
-				if (entry._tag === "Right") {
-					infos.push(entry.right);
-				} else if (!(entry.left instanceof FileError && entry.left.code === "invalid")) {
-					return yield* Effect.fail(entry.left);
+				if (entry._tag === "Success") {
+					infos.push(entry.success);
+				} else if (!(entry.failure instanceof FileError && entry.failure.code === "invalid")) {
+					return yield* Effect.fail(entry.failure);
 				}
 			}
 			return infos;
@@ -327,17 +327,16 @@ class EffectExecutionEnv implements ExecutionEnv {
 
 	private probeBashOnPath(): Effect.Effect<string | undefined> {
 		const isWindows = typeof process !== "undefined" && process.platform === "win32";
-		const cmd = isWindows ? Command.make("where", "bash.exe") : Command.make("which", "bash");
+		const cmd = isWindows ? ChildProcess.make("where", ["bash.exe"]) : ChildProcess.make("which", ["bash"]);
 		const self = this;
 		return Effect.gen(function* () {
-			const output = yield* Command.string(cmd);
+			const output = yield* self.spawner.string(cmd);
 			const first = output.trim().split(/\r?\n/)[0];
 			if (!first) return undefined;
 			return (yield* self.pathExists(first)) ? first : undefined;
 		}).pipe(
 			Effect.timeout("5 seconds"),
-			Effect.provideService(CommandExecutor.CommandExecutor, this.executor),
-			Effect.catchAllCause(() => Effect.succeed(undefined)),
+			Effect.catchCause(() => Effect.succeed(undefined)),
 		);
 	}
 
@@ -393,14 +392,16 @@ class EffectExecutionEnv implements ExecutionEnv {
 			let stdout = "";
 			let stderr = "";
 
-			const cmd = Command.make(shellConfig.shell, ...shellConfig.args, command).pipe(
-				Command.workingDirectory(cwd),
-				Command.env({ ...self.options.shellEnv, ...options?.env }),
-			);
+			const cmd = ChildProcess.make(shellConfig.shell, [...shellConfig.args, command], {
+				cwd,
+				// extendEnv merges over the host process env, matching v3 Command.env semantics.
+				env: { ...self.options.shellEnv, ...options?.env },
+				extendEnv: true,
+			});
 
 			const exitCode = yield* Effect.scoped(
 				Effect.gen(function* () {
-					const proc = yield* self.executor.start(cmd).pipe(
+					const proc = yield* self.spawner.spawn(cmd).pipe(
 						Effect.mapError(
 							(error) => new ExecutionError("spawn_error", toError(error).message, toError(error)),
 						),
@@ -410,7 +411,7 @@ class EffectExecutionEnv implements ExecutionEnv {
 						onChunk: (chunk: string) => void,
 					) =>
 						stream.pipe(
-							Stream.decodeText("utf8"),
+							Stream.decodeText({ encoding: "utf8" }),
 							Stream.runForEach((chunk) =>
 								Effect.try({
 									try: () => onChunk(chunk),
@@ -441,9 +442,9 @@ class EffectExecutionEnv implements ExecutionEnv {
 			return { stdout, stderr, exitCode: Number(exitCode) };
 		}).pipe(
 			options?.timeout !== undefined
-				? Effect.timeoutFail({
+				? Effect.timeoutOrElse({
 						duration: Math.round(options.timeout * 1000),
-						onTimeout: () => new ExecutionError("timeout", `timeout:${options.timeout}`),
+						orElse: () => Effect.fail(new ExecutionError("timeout", `timeout:${options.timeout}`)),
 					})
 				: (eff) => eff,
 			Effect.catchIf(
@@ -451,7 +452,7 @@ class EffectExecutionEnv implements ExecutionEnv {
 				(e) => Effect.fail(e.error),
 			),
 			Effect.map((value) => ok<{ stdout: string; stderr: string; exitCode: number }, ExecutionError>(value)),
-			Effect.catchAllCause((cause) =>
+			Effect.catchCause((cause) =>
 				Effect.succeed(
 					err<{ stdout: string; stderr: string; exitCode: number }, ExecutionError>(
 						causeToExecutionError(cause),

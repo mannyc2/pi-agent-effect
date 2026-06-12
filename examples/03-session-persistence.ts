@@ -12,7 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { JsonlSessionRepoApi } from "@earendil-works/pi-agent-core";
 import { fauxAssistantMessage, registerFauxProvider } from "@earendil-works/pi-ai";
-import { NodeContext } from "@effect/platform-node";
+import { NodeServices } from "@effect/platform-node";
 import { Effect, Layer, Stream } from "effect";
 import { makeHarness, PiExecutionEnv, PiSessionRepo } from "../src/index.ts";
 
@@ -32,7 +32,7 @@ faux.setResponses([
 
 const AppLayer = PiSessionRepo.layerJsonl(join(root, "sessions")).pipe(
 	Layer.provideMerge(PiExecutionEnv.layer({ cwd: root })),
-	Layer.provideMerge(NodeContext.layer),
+	Layer.provideMerge(NodeServices.layer),
 );
 
 const harnessFor = (session: Awaited<ReturnType<JsonlSessionRepoApi["open"]>>) =>

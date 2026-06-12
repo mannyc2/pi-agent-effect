@@ -1,6 +1,6 @@
 import { ExecutionError, FileError, type FileErrorCode, toError } from "@earendil-works/pi-agent-core";
-import * as PlatformError from "@effect/platform/Error";
 import * as Cause from "effect/Cause";
+import * as PlatformError from "effect/PlatformError";
 
 function hasStringCode(value: object): value is { code: string } {
 	// `in` narrows `object` to `object & Record<"code", unknown>` (TS 4.9+), so no cast is needed.
@@ -35,51 +35,57 @@ function codeFromErrno(errno: string | undefined): FileErrorCode | undefined {
 	return errno !== undefined && Object.hasOwn(errnoToFileCode, errno) ? errnoToFileCode[errno] : undefined;
 }
 
-const reasonToFileCode: Partial<Record<PlatformError.SystemErrorReason, FileErrorCode>> = {
+const tagToFileCode: Partial<Record<PlatformError.SystemErrorTag, FileErrorCode>> = {
 	NotFound: "not_found",
 	PermissionDenied: "permission_denied",
 	InvalidData: "invalid",
 };
 
-function codeFromReason(reason: PlatformError.SystemErrorReason): FileErrorCode {
-	return reasonToFileCode[reason] ?? "unknown";
+function codeFromTag(tag: PlatformError.SystemErrorTag): FileErrorCode {
+	return tagToFileCode[tag] ?? "unknown";
 }
 
 /**
- * Map a `@effect/platform` `PlatformError` (or any unknown failure) to a pi `FileError`.
+ * Map an `effect/PlatformError` (or any unknown failure) to a pi `FileError`.
  *
- * Specific reasons map directly; non-specific reasons (`Unknown`, `BadResource`, ...) fall back
- * to sniffing the underlying Node errno so `not_directory` / `is_directory` fidelity is preserved
- * on Node while degrading to `unknown` on other platforms.
+ * Specific system-error tags map directly; non-specific tags (`Unknown`, `BadResource`, ...) fall
+ * back to sniffing the underlying Node errno so `not_directory` / `is_directory` fidelity is
+ * preserved on Node while degrading to `unknown` on other platforms.
  */
 export function toFileError(error: unknown, path?: string): FileError {
 	if (error instanceof FileError) return error;
 	const cause = toError(error);
-	if (PlatformError.isPlatformError(error)) {
+	if (error instanceof PlatformError.PlatformError) {
+		const reason = error.reason;
 		const errorPath =
-			error._tag === "SystemError" && typeof error.pathOrDescriptor === "string" ? error.pathOrDescriptor : path;
-		const errnoMapped = codeFromErrno(errnoCode(error.cause));
+			reason._tag !== "BadArgument" && typeof reason.pathOrDescriptor === "string" ? reason.pathOrDescriptor : path;
+		const errnoMapped = codeFromErrno(errnoCode(reason.cause));
 		if (errnoMapped !== undefined) return new FileError(errnoMapped, error.message, errorPath, cause);
-		if (error._tag === "BadArgument") return new FileError("invalid", error.message, errorPath, cause);
-		return new FileError(codeFromReason(error.reason), error.message, errorPath, cause);
+		if (reason._tag === "BadArgument") return new FileError("invalid", error.message, errorPath, cause);
+		return new FileError(codeFromTag(reason._tag), error.message, errorPath, cause);
 	}
 	const errnoMapped = codeFromErrno(errnoCode(error));
 	if (errnoMapped !== undefined) return new FileError(errnoMapped, cause.message, path, cause);
 	return new FileError("unknown", cause.message, path, cause);
 }
 
+/** `true` when a cause contains nothing but interruptions. */
+function isInterruptedOnly(cause: Cause.Cause<unknown>): boolean {
+	return cause.reasons.length > 0 && cause.reasons.every(Cause.isInterruptReason);
+}
+
 /** Map an Effect `Cause` to a pi `FileError`. Interruption becomes `aborted`. */
 export function causeToFileError(cause: Cause.Cause<unknown>, path?: string): FileError {
-	if (Cause.isInterruptedOnly(cause)) return new FileError("aborted", "aborted", path);
-	const failure = Cause.failureOption(cause);
+	if (isInterruptedOnly(cause)) return new FileError("aborted", "aborted", path);
+	const failure = Cause.findErrorOption(cause);
 	if (failure._tag === "Some") return toFileError(failure.value, path);
 	return toFileError(Cause.squash(cause), path);
 }
 
 /** Map an Effect `Cause` to a pi `ExecutionError`. Interruption becomes `aborted`. */
 export function causeToExecutionError(cause: Cause.Cause<unknown>): ExecutionError {
-	if (Cause.isInterruptedOnly(cause)) return new ExecutionError("aborted", "aborted");
-	const failure = Cause.failureOption(cause);
+	if (isInterruptedOnly(cause)) return new ExecutionError("aborted", "aborted");
+	const failure = Cause.findErrorOption(cause);
 	const error = failure._tag === "Some" ? failure.value : Cause.squash(cause);
 	if (error instanceof ExecutionError) return error;
 	const normalized = toError(error);
